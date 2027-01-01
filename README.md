@@ -127,7 +127,7 @@ python scripts/traffic_demo.py
    - **Erreurs HTTP (`req/s`, 4xx/5xx)** : `sum(rate(http_requests_total{job="api",status=~"[45].."}[1m]))`
    - **Latence p95 (`s`)** : `histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job="api"}[1m])))`
 
-Les captures et l'interprétation détaillée des signaux sont disponibles dans [`docs/evidence.md`](docs/evidence.md).
+Les captures et l'interprétation détaillée des signaux sont disponibles dans [`docs/evidence.md`](docs/evidence.md). Le rapport complet du projet se trouve dans [`docs/rapport.md`](docs/rapport.md).
 
 ---
 
