@@ -3,7 +3,7 @@
 | Champ | Détail |
 |---|---|
 | **Intitulé** | Projet final de cloud computing — *Du service local à une application conteneurisée et observable* |
-| **Formation** | ESEO M1 — Année 2026-2027 |
+| **Formation** | ESEO — Année 2026-2027 |
 | **Auteure** | Wiem Ben Msahel |
 | **Dépôt GitHub** | https://github.com/WiemBenMsahel/weather-cloud-api |
 | **Version remise** | Tag `v1.2` (inclut l'ensemble du projet, ce rapport Markdown et le PDF) |
