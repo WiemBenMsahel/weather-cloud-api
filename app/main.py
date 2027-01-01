@@ -16,6 +16,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter as PromCounter, Histogram, generate_latest
 
+from app.live_weather import CITY_COORDS, fetch_open_meteo_city
 from app.storage import WeatherStore
 
 # Journalisation structurée JSON sur stdout (compatible Docker / Cloud Logging / Loki)
@@ -42,6 +43,7 @@ def log_json(event: str, level: str = "INFO", **fields: Any) -> None:
 DEFAULT_DATA_PATH = Path(__file__).resolve().parent.parent / "data" / "weather_demo.csv"
 DATA_PATH = Path(os.getenv("DATA_PATH", str(DEFAULT_DATA_PATH)))
 SQLITE_PATH = Path(os.getenv("SQLITE_PATH", str(DATA_PATH.with_suffix(".db"))))
+DATA_SOURCE = os.getenv("DATA_SOURCE", "demo").strip().lower()
 
 # Routes techniques exclues des métriques métier (les scrapes /metrics ne polluent pas le trafic)
 EXCLUDED_METRICS_PATHS = {"/metrics", "/health", "/docs", "/redoc", "/openapi.json", "/favicon.ico"}
@@ -143,7 +145,7 @@ def root() -> dict[str, Any]:
     """Résumé des routes disponibles."""
     return {
         "service": "weather-cloud-api",
-        "mode": "demo (synthetic data)",
+        "mode": DATA_SOURCE,
         "storage": "sqlite",
         "cities": get_store().available_cities(),
         "endpoints": [
@@ -153,6 +155,7 @@ def root() -> dict[str, Any]:
             "/weather?city=Angers&limit=10",
             "/stats?city=Angers",
             "/compare?city1=Angers&city2=Marseille",
+            "/live?city=Angers",
         ],
     }
 
@@ -162,6 +165,7 @@ def health() -> dict[str, Any]:
     """Contrôle de santé du service."""
     return {
         "status": "ok",
+        "data_source": DATA_SOURCE,
         "storage": "sqlite",
         "records_loaded": get_store().count(),
     }
@@ -247,6 +251,46 @@ def get_stats(
         )
 
     return _compute_stats(subset, subset[0]["city"] if city is not None else "all")
+
+
+@app.get("/live")
+def get_live_weather(
+    city: str = Query(..., description="Nom de la ville (ex: Angers, Paris, Lyon, Marseille, Bordeaux)."),
+) -> dict[str, Any]:
+    """Interroge Open-Meteo (sans clé) avec repli automatique sur la base SQLite de démo."""
+    canonical = next((c for c in CITY_COORDS if c.lower() == city.strip().lower()), None)
+    if canonical is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Ville '{city}' introuvable. Villes disponibles : {', '.join(sorted(CITY_COORDS))}.",
+        )
+
+    fallback_reason: str | None = None
+    if DATA_SOURCE == "live":
+        try:
+            rows = fetch_open_meteo_city(canonical)
+            return {
+                "city": canonical,
+                "source": "open-meteo",
+                "fallback": False,
+                "count": len(rows),
+                "data": rows,
+            }
+        except RuntimeError as exc:
+            fallback_reason = str(exc)
+            log_json("open_meteo_fallback", level="WARNING", city=canonical, reason=fallback_reason)
+    else:
+        fallback_reason = "DATA_SOURCE=demo (mode hors-ligne actif par défaut)"
+
+    rows = get_store().get_records(city=canonical)
+    return {
+        "city": canonical,
+        "source": "demo-sqlite",
+        "fallback": DATA_SOURCE == "live",
+        "reason": fallback_reason,
+        "count": len(rows),
+        "data": rows,
+    }
 
 
 @app.get("/compare")
