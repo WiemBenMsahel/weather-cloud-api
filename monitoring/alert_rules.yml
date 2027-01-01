@@ -1,0 +1,33 @@
+groups:
+  - name: weather_cloud_api_alerts
+    interval: 10s
+    rules:
+      - alert: WeatherApiDown
+        expr: up{job="api"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Weather Cloud API est hors ligne"
+          description: "La cible Prometheus job=api ne répond plus depuis plus de 30 secondes."
+
+      - alert: WeatherApiHighErrorRate
+        expr: >
+          (sum(rate(http_requests_total{job="api",status=~"[45].."}[1m]))
+          / sum(rate(http_requests_total{job="api"}[1m]))) > 0.10
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Taux d'erreurs HTTP élevé (> 10 %)"
+          description: "Plus de 10 % des requêtes métier renvoient un code 4xx ou 5xx sur la dernière minute."
+
+      - alert: WeatherApiHighLatencyP95
+        expr: >
+          histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job="api"}[1m]))) > 0.5
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Latence p95 élevée (> 500 ms)"
+          description: "Le 95e percentile de durée des requêtes dépasse 0,5 s depuis plus d'une minute."
