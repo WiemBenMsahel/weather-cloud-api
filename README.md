@@ -175,4 +175,4 @@ weather-cloud-api/
 
 ### Version remise
 - Dépôt public : https://github.com/WiemBenMsahel/weather-cloud-api
-- Tag recommandé : `v1.1`
+- Tag recommandé : `v1.2`
