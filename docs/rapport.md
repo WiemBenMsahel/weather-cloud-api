@@ -6,7 +6,7 @@
 | **Formation** | ESEO M1 — Année 2026-2027 |
 | **Auteure** | Wiem Ben Msahel |
 | **Dépôt GitHub** | https://github.com/WiemBenMsahel/weather-cloud-api |
-| **Version remise** | Tag `v1.0` (commit `515fad9` + ajout du présent rapport) |
+| **Version remise** | Tag `v1.1` (inclut l'ensemble du projet et ce rapport) |
 | **Date** | 1er janvier 2027 |
 
 ---

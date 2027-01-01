@@ -167,10 +167,11 @@ weather-cloud-api/
 │   └── traffic_demo.py
 └── docs/
     ├── evidence.md
+    ├── rapport.md
     ├── prometheus-targets.png
     └── grafana-dashboard.jpg
 ```
 
 ### Version remise
 - Dépôt public : https://github.com/WiemBenMsahel/weather-cloud-api
-- Tag recommandé : `v1.0`
+- Tag recommandé : `v1.1`
