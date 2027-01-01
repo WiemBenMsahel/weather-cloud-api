@@ -4,15 +4,33 @@ from __future__ import annotations
 
 import csv
 import os
+import time
 from collections import Counter
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from prometheus_client import CONTENT_TYPE_LATEST, Counter as PromCounter, Histogram, generate_latest
 
 DEFAULT_DATA_PATH = Path(__file__).resolve().parent.parent / "data" / "weather_demo.csv"
 DATA_PATH = Path(os.getenv("DATA_PATH", str(DEFAULT_DATA_PATH)))
+
+# Routes techniques exclues des métriques métier (les scrapes /metrics ne polluent pas le trafic)
+EXCLUDED_METRICS_PATHS = {"/metrics", "/health", "/docs", "/redoc", "/openapi.json", "/favicon.ico"}
+
+# Métriques Prometheus (sans labels à haute cardinalité : ni IP, ni URL brute, ni paramètres)
+HTTP_REQUESTS_TOTAL = PromCounter(
+    "http_requests_total",
+    "Nombre total de requêtes HTTP sur les routes métier",
+    ["method", "endpoint", "status"],
+)
+HTTP_REQUEST_DURATION_SECONDS = Histogram(
+    "http_request_duration_seconds",
+    "Durée des requêtes HTTP métier en secondes",
+    ["method", "endpoint"],
+    buckets=(0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0),
+)
 
 RECORDS: list[dict[str, Any]] = []
 AVAILABLE_CITIES: list[str] = []
@@ -57,6 +75,41 @@ app = FastAPI(
 )
 
 
+@app.middleware("http")
+async def prometheus_metrics_middleware(request: Request, call_next):
+    """Instrumente les routes métier pour Prometheus (exclut /metrics et /health)."""
+    path = request.url.path
+    if path in EXCLUDED_METRICS_PATHS:
+        return await call_next(request)
+
+    start_time = time.perf_counter()
+    status_code = 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        return response
+    finally:
+        duration = time.perf_counter() - start_time
+        route = request.scope.get("route")
+        endpoint = route.path if route is not None else "unmatched"
+        method = request.method
+        HTTP_REQUESTS_TOTAL.labels(
+            method=method,
+            endpoint=endpoint,
+            status=str(status_code),
+        ).inc()
+        HTTP_REQUEST_DURATION_SECONDS.labels(
+            method=method,
+            endpoint=endpoint,
+        ).observe(duration)
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics() -> Response:
+    """Expose les métriques au format Prometheus."""
+    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
 @app.get("/")
 def root() -> dict[str, Any]:
     """Résumé des routes disponibles."""
@@ -66,6 +119,7 @@ def root() -> dict[str, Any]:
         "cities": AVAILABLE_CITIES,
         "endpoints": [
             "/health",
+            "/metrics",
             "/weather?city=Angers&limit=10",
             "/stats?city=Angers",
         ],
