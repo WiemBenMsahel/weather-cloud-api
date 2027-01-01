@@ -2,19 +2,46 @@
 
 from __future__ import annotations
 
-import csv
+import json
+import logging
 import os
+import sys
 import time
 from collections import Counter
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter as PromCounter, Histogram, generate_latest
 
+from app.storage import WeatherStore
+
+# Journalisation structurée JSON sur stdout (compatible Docker / Cloud Logging / Loki)
+logger = logging.getLogger("weather_cloud_api")
+if not logger.handlers:
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger.addHandler(handler)
+logger.setLevel(logging.INFO)
+logger.propagate = False
+
+
+def log_json(event: str, level: str = "INFO", **fields: Any) -> None:
+    """Écrit un log JSON structuré sur une seule ligne."""
+    payload = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "level": level,
+        "service": "weather-cloud-api",
+        "event": event,
+        **fields,
+    }
+    logger.log(getattr(logging, level.upper(), logging.INFO), json.dumps(payload, ensure_ascii=False))
+
 DEFAULT_DATA_PATH = Path(__file__).resolve().parent.parent / "data" / "weather_demo.csv"
 DATA_PATH = Path(os.getenv("DATA_PATH", str(DEFAULT_DATA_PATH)))
+SQLITE_PATH = Path(os.getenv("SQLITE_PATH", str(DATA_PATH.with_suffix(".db"))))
 
 # Routes techniques exclues des métriques métier (les scrapes /metrics ne polluent pas le trafic)
 EXCLUDED_METRICS_PATHS = {"/metrics", "/health", "/docs", "/redoc", "/openapi.json", "/favicon.ico"}
@@ -32,38 +59,31 @@ HTTP_REQUEST_DURATION_SECONDS = Histogram(
     buckets=(0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0),
 )
 
-RECORDS: list[dict[str, Any]] = []
+STORE: WeatherStore | None = None
 AVAILABLE_CITIES: list[str] = []
 
 
-def load_weather_data(path: Path) -> list[dict[str, Any]]:
-    """Charge et normalise les relevés météo depuis un fichier CSV."""
-    if not path.exists():
-        raise FileNotFoundError(f"Fichier de données introuvable : {path}")
-
-    rows: list[dict[str, Any]] = []
-    with path.open(mode="r", encoding="utf-8-sig", newline="") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            rows.append(
-                {
-                    "date": row["date"].strip(),
-                    "city": row["city"].strip(),
-                    "temp_c": float(row["temp_c"]),
-                    "humidity_pct": int(row["humidity_pct"]),
-                    "precipitation_mm": float(row["precipitation_mm"]),
-                    "wind_kmh": float(row["wind_kmh"]),
-                    "condition": row["condition"].strip(),
-                }
-            )
-    return rows
+def get_store() -> WeatherStore:
+    """Retourne le store SQLite initialisé."""
+    global STORE, AVAILABLE_CITIES
+    if STORE is None:
+        STORE = WeatherStore(SQLITE_PATH, csv_fallback_path=DATA_PATH)
+        AVAILABLE_CITIES = STORE.available_cities()
+    return STORE
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global RECORDS, AVAILABLE_CITIES
-    RECORDS = load_weather_data(DATA_PATH)
-    AVAILABLE_CITIES = sorted({r["city"] for r in RECORDS})
+    global STORE, AVAILABLE_CITIES
+    STORE = WeatherStore(SQLITE_PATH, csv_fallback_path=DATA_PATH)
+    AVAILABLE_CITIES = STORE.available_cities()
+    log_json(
+        "startup",
+        storage="sqlite",
+        db_path=str(SQLITE_PATH),
+        records_loaded=STORE.count(),
+        cities=AVAILABLE_CITIES,
+    )
     yield
 
 
@@ -102,6 +122,14 @@ async def prometheus_metrics_middleware(request: Request, call_next):
             method=method,
             endpoint=endpoint,
         ).observe(duration)
+        log_json(
+            "http_request",
+            level="WARNING" if status_code >= 400 and status_code < 500 else ("ERROR" if status_code >= 500 else "INFO"),
+            method=method,
+            endpoint=endpoint,
+            status=status_code,
+            duration_ms=round(duration * 1000, 3),
+        )
 
 
 @app.get("/metrics", include_in_schema=False)
@@ -116,12 +144,15 @@ def root() -> dict[str, Any]:
     return {
         "service": "weather-cloud-api",
         "mode": "demo (synthetic data)",
-        "cities": AVAILABLE_CITIES,
+        "storage": "sqlite",
+        "cities": get_store().available_cities(),
         "endpoints": [
             "/health",
             "/metrics",
+            "/cities",
             "/weather?city=Angers&limit=10",
             "/stats?city=Angers",
+            "/compare?city1=Angers&city2=Marseille",
         ],
     }
 
@@ -131,7 +162,8 @@ def health() -> dict[str, Any]:
     """Contrôle de santé du service."""
     return {
         "status": "ok",
-        "records_loaded": len(RECORDS),
+        "storage": "sqlite",
+        "records_loaded": get_store().count(),
     }
 
 
@@ -144,64 +176,45 @@ def get_weather(
     ),
     limit: int = Query(default=10, ge=1, le=100, description="Nombre maximal de résultats."),
 ) -> dict[str, Any]:
-    """Retourne les relevés météo filtrés."""
-    filtered = RECORDS
-
+    """Retourne les relevés météo filtrés depuis SQLite."""
+    store = get_store()
     if city is not None:
-        city_key = city.strip().lower()
-        filtered = [r for r in filtered if r["city"].lower() == city_key]
-        if not filtered:
+        city_check, total_city = store.query_weather(city=city, limit=1)
+        if total_city == 0 or not city_check:
             raise HTTPException(
                 status_code=404,
-                detail=f"Ville '{city}' introuvable. Villes disponibles : {', '.join(AVAILABLE_CITIES)}.",
+                detail=f"Ville '{city}' introuvable. Villes disponibles : {', '.join(store.available_cities())}.",
             )
 
-    if condition is not None:
-        cond_key = condition.strip().lower()
-        filtered = [r for r in filtered if r["condition"].lower() == cond_key]
-        if not filtered:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Aucun relevé trouvé pour la condition '{condition}'.",
-            )
+    rows, total = store.query_weather(city=city, condition=condition, limit=limit)
+    if condition is not None and total == 0:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Aucun relevé trouvé pour la condition '{condition}'.",
+        )
 
     return {
-        "count": len(filtered[:limit]),
-        "total": len(filtered),
+        "count": len(rows),
+        "total": total,
         "filters": {
             "city": city,
             "condition": condition,
             "limit": limit,
         },
-        "data": filtered[:limit],
+        "data": rows,
     }
 
 
-@app.get("/stats")
-def get_stats(
-    city: str | None = Query(default=None, description="Calculer les statistiques pour une ville."),
-) -> dict[str, Any]:
-    """Calcule des agrégats météo (global ou par ville)."""
-    subset = RECORDS
-
-    if city is not None:
-        city_key = city.strip().lower()
-        subset = [r for r in RECORDS if r["city"].lower() == city_key]
-        if not subset:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Ville '{city}' introuvable. Villes disponibles : {', '.join(AVAILABLE_CITIES)}.",
-            )
-
+def _compute_stats(subset: list[dict[str, Any]], scope: str) -> dict[str, Any]:
+    """Calcule les indicateurs agrégés sur un sous-ensemble non vide de relevés."""
     n = len(subset)
     temps = [r["temp_c"] for r in subset]
     humidities = [r["humidity_pct"] for r in subset]
     precipitations = [r["precipitation_mm"] for r in subset]
     winds = [r["wind_kmh"] for r in subset]
     conditions = dict(Counter(r["condition"] for r in subset))
-
     return {
-        "scope": subset[0]["city"] if city is not None else "all",
+        "scope": scope,
         "records": n,
         "temp_min_c": round(min(temps), 2),
         "temp_avg_c": round(sum(temps) / n, 2),
@@ -210,4 +223,71 @@ def get_stats(
         "precipitation_total_mm": round(sum(precipitations), 2),
         "wind_avg_kmh": round(sum(winds) / n, 1),
         "conditions": conditions,
+    }
+
+
+@app.get("/cities")
+def get_cities() -> dict[str, Any]:
+    """Retourne les villes disponibles avec un résumé synthétique (requête SQL GROUP BY)."""
+    items = get_store().cities_summary()
+    return {"count": len(items), "cities": items}
+
+
+@app.get("/stats")
+def get_stats(
+    city: str | None = Query(default=None, description="Calculer les statistiques pour une ville."),
+) -> dict[str, Any]:
+    """Calcule des agrégats météo (global ou par ville)."""
+    store = get_store()
+    subset = store.get_records(city=city)
+    if city is not None and not subset:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Ville '{city}' introuvable. Villes disponibles : {', '.join(store.available_cities())}.",
+        )
+
+    return _compute_stats(subset, subset[0]["city"] if city is not None else "all")
+
+
+@app.get("/compare")
+def compare_cities(
+    city1: str = Query(..., description="Première ville à comparer (ex: Angers)."),
+    city2: str = Query(..., description="Seconde ville à comparer (ex: Marseille)."),
+) -> dict[str, Any]:
+    """Compare les indicateurs météo moyens entre deux villes."""
+    store = get_store()
+    if city1.strip().lower() == city2.strip().lower():
+        raise HTTPException(
+            status_code=400,
+            detail="Veuillez indiquer deux villes différentes pour la comparaison.",
+        )
+
+    sub1 = store.get_records(city=city1)
+    if not sub1:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Ville '{city1}' introuvable. Villes disponibles : {', '.join(store.available_cities())}.",
+        )
+
+    sub2 = store.get_records(city=city2)
+    if not sub2:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Ville '{city2}' introuvable. Villes disponibles : {', '.join(store.available_cities())}.",
+        )
+
+    s1 = _compute_stats(sub1, sub1[0]["city"])
+    s2 = _compute_stats(sub2, sub2[0]["city"])
+
+    return {
+        "city1": s1,
+        "city2": s2,
+        "delta_city1_minus_city2": {
+            "temp_avg_diff_c": round(s1["temp_avg_c"] - s2["temp_avg_c"], 2),
+            "humidity_avg_diff_pct": round(s1["humidity_avg_pct"] - s2["humidity_avg_pct"], 1),
+            "precipitation_total_diff_mm": round(
+                s1["precipitation_total_mm"] - s2["precipitation_total_mm"], 2
+            ),
+            "wind_avg_diff_kmh": round(s1["wind_avg_kmh"] - s2["wind_avg_kmh"], 1),
+        },
     }

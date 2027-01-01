@@ -21,9 +21,10 @@ import urllib.error
 import urllib.request
 from collections import Counter
 
-DEFAULT_BASE_URL = "http://localhost:8080"
+DEFAULT_BASE_URL = "http://127.0.0.1:8080"
 
 VALID_PATHS = [
+    "/cities",
     "/weather?city=Angers&limit=5",
     "/weather?city=Paris&limit=3",
     "/weather?city=Lyon&condition=sunny&limit=5",
@@ -35,6 +36,8 @@ VALID_PATHS = [
     "/stats?city=Marseille",
     "/stats?city=Bordeaux",
     "/stats",
+    "/compare?city1=Angers&city2=Marseille",
+    "/compare?city1=Paris&city2=Lyon",
 ]
 
 INVALID_PATHS = [
@@ -43,6 +46,8 @@ INVALID_PATHS = [
     "/weather?city=Angers&condition=tornado",
     "/weather?limit=0",
     "/weather?limit=999",
+    "/compare?city1=Angers&city2=Angers",
+    "/compare?city1=Angers&city2=Atlantis",
 ]
 
 
@@ -61,8 +66,11 @@ def run_smoke_test(base_url: str) -> bool:
     """Exécute un test fumée vérifiant les cas nominaux et les erreurs 4xx."""
     checks = [
         ("Santé API", "/health", 200),
+        ("Liste des villes", "/cities", 200),
         ("Liste météo (Angers)", "/weather?city=Angers&limit=3", 200),
         ("Statistiques (Paris)", "/stats?city=Paris", 200),
+        ("Comparaison (Angers/Mars.)", "/compare?city1=Angers&city2=Marseille", 200),
+        ("Comparaison identique (400)", "/compare?city1=Angers&city2=Angers", 400),
         ("Ville inconnue (404)", "/weather?city=Atlantis", 404),
         ("Limite invalide (422)", "/weather?limit=0", 422),
         ("Métriques Prometheus", "/metrics", 200),
