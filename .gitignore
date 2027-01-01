@@ -5,6 +5,7 @@ __pycache__/
 venv/
 .env
 *.log
+*.db
 .DS_Store
 Thumbs.db
 "@ | Out-File -FilePath .gitignore -Encoding utf8

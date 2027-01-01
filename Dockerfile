@@ -12,6 +12,9 @@ RUN pip install --no-cache-dir -r app/requirements.txt
 COPY app/ ./app/
 COPY data/weather_demo.csv ./data/weather_demo.csv
 
+# Construction de la base SQLite indexée au moment du build
+RUN python -c "from pathlib import Path; from app.storage import build_sqlite_db; build_sqlite_db(Path('/srv/data/weather_demo.csv'), Path('/srv/data/weather_demo.db'))"
+
 # Exécution avec un utilisateur non-root
 RUN adduser --disabled-password --gecos "" appuser \
     && chown -R appuser:appuser /srv
