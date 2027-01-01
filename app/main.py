@@ -1,4 +1,4 @@
-"""API météo de démonstration (POC ESEO M1 Cloud Computing)."""
+"""API météo de démonstration (POC ESEO Cloud Computing)."""
 
 from __future__ import annotations
 

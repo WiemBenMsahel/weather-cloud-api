@@ -1,4 +1,4 @@
-# Weather Cloud API — POC Cloud Computing (ESEO M1)
+# Weather Cloud API — POC Cloud Computing (ESEO)
 
 Service HTTP conteneurisé et observable permettant de consulter et d'agréger des relevés météo pour 5 villes françaises (mode démo synthétique, sans compte ni jeton).
 
